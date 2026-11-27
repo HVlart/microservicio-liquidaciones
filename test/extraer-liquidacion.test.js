@@ -45,7 +45,9 @@ after(async () => {
 });
 
 function reiniciarEscenario() {
-  Object.assign(nubox.escenario, { loginStatus: 200, pdfInvalido: false });
+  Object.assign(nubox.escenario, {
+    loginStatus: 200, pdfInvalido: false, menuRenombrado: false, modalBloqueante: false, empresasCodigoAlFinal: false
+  });
   process.env.NUBOX_LOGIN_URL = process.env.NUBOX_PDF_ORIGEN + '/Login';
   delete process.env.TIEMPO_MAX_EXTRACCION_MS;
   delete process.env.TIEMPO_MAX_COLA_MS;
@@ -75,6 +77,39 @@ function assertError(r, status, codigo, reintentable) {
   // Sin datos personales en la respuesta
   assert.ok(!r.texto.includes('12345678'), 'la respuesta contiene el RUT');
   assert.ok(!/\d{7,8}-[\dkK]/.test(r.texto), 'la respuesta contiene un RUT');
+}
+
+// Última línea "devolver diagnostico" de los logs, con sus campos ya separados.
+function ultimoDiagnostico() {
+  const linea = [...logs].reverse().find((l) => l.startsWith('devolver diagnostico '));
+  assert.ok(linea, 'no hay línea de diagnóstico');
+  const campo = (nombre) => linea.match(new RegExp(` ${nombre}=(\\S+)`))?.[1];
+  const i = linea.indexOf(' pantalla=');
+  const j = linea.indexOf(' opciones=');
+  const json = (texto) => (texto === '-' ? null : JSON.parse(texto));
+  return {
+    linea,
+    codigo: campo('codigo'),
+    paso: campo('paso'),
+    accion: campo('accion'),
+    version: campo('version'),
+    pasos_ms: campo('pasos_ms'),
+    pistas: (campo('pistas') || '-').split(','),
+    pantalla: json(linea.slice(i + ' pantalla='.length, j)),
+    opciones: json(linea.slice(j + ' opciones='.length))
+  };
+}
+
+// El error indica el paso en la respuesta y en los logs (línea principal y de diagnóstico).
+function assertPaso(r, paso, accion) {
+  assert.equal(r.body.paso, paso, r.texto);
+  const d = ultimoDiagnostico();
+  assert.equal(d.codigo, r.body.codigo);
+  assert.equal(d.paso, paso, d.linea);
+  if (accion) assert.equal(d.accion, accion, d.linea);
+  assert.equal(d.version, 'local');
+  assert.ok(logs.some((l) => l.startsWith(`devolver error codigo=${r.body.codigo} paso=${paso} `)), 'falta el paso en la línea de error');
+  return d;
 }
 
 // ---------- Validación y autenticación ----------
@@ -165,29 +200,92 @@ test('devolver: éxito → 200 con el PDF en base64', async () => {
   assert.equal(d.tamano_bytes, pdf.length);
   assert.equal(d.sha256, crypto.createHash('sha256').update(pdf).digest('hex'));
   assert.equal(typeof r.body.duracion_ms, 'number');
+  // El log de éxito dice qué versión atendió y cuánto tardó cada paso
+  const ok = [...logs].reverse().find((l) => l.startsWith('devolver ok '));
+  assert.match(ok, / version=local /);
+  const pasos = ok.match(/pasos_ms=(\S+)/)[1].split(',').map((p) => p.split(':')[0]);
+  assert.deepEqual(pasos, ['login', 'menu', 'empresa', 'periodo', 'trabajador', 'acciones', 'descarga']);
 });
 
 // ---------- Modo devolver: errores de Nubox ----------
+// Cada error indica el paso (en la respuesta y en los logs) y una línea de diagnóstico con la
+// acción en curso, pistas de Playwright, lo que había en pantalla y las opciones vistas, todo
+// anónimo.
 
-test('devolver: empresa inexistente → 404 EMPRESA_NO_ENCONTRADA', async () => {
+test('devolver: empresa inexistente → 404 EMPRESA_NO_ENCONTRADA, con resumen de opciones', async () => {
   reiniciarEscenario();
-  assertError(await llamar(devolver({ empresa_codigo: '9999' })), 404, 'EMPRESA_NO_ENCONTRADA', false);
+  const r = await llamar(devolver({ empresa_codigo: '9999' }));
+  assertError(r, 404, 'EMPRESA_NO_ENCONTRADA', false);
+  const d = assertPaso(r, 'empresa', 'elegir-opcion');
+  assert.deepEqual(d.opciones, {
+    total: 3, exactas: 0, empiezan_con_codigo: 0, contienen_codigo: 0,
+    formas: ['#### - a a a', '##### - a a a'] // formas distintas: las dos de 5 dígitos se juntan
+  });
 });
 
-test('devolver: trabajador inexistente → 404 TRABAJADOR_NO_ENCONTRADO', async () => {
+test('devolver: trabajador inexistente → 404 TRABAJADOR_NO_ENCONTRADO, con resumen de opciones', async () => {
   reiniciarEscenario();
-  assertError(await llamar(devolver({ rut_trabajador: '11222333-9' })), 404, 'TRABAJADOR_NO_ENCONTRADO', false);
+  const r = await llamar(devolver({ rut_trabajador: '11222333-9' }));
+  assertError(r, 404, 'TRABAJADOR_NO_ENCONTRADO', false);
+  const d = assertPaso(r, 'trabajador', 'elegir-opcion');
+  assert.deepEqual(d.opciones, {
+    total: 1, con_rut: 1, exactas: 0, mismo_cuerpo_otro_dv: 0, contienen_cuerpo_en_otro_numero: 0,
+    formas: ['########-# a a']
+  });
 });
 
 test('devolver: período sin liquidación → 404 DOCUMENTO_NO_ENCONTRADO', async () => {
   reiniciarEscenario();
-  assertError(await llamar(devolver({ mes: 9 })), 404, 'DOCUMENTO_NO_ENCONTRADO', false);
+  const r = await llamar(devolver({ mes: 9 }));
+  assertError(r, 404, 'DOCUMENTO_NO_ENCONTRADO', false);
+  const d = assertPaso(r, 'acciones', 'esperar-boton-acciones');
+  assert.ok(d.pistas.includes('elemento-nunca-aparecio'), d.linea);
 });
 
-test('devolver: Nubox responde 503 → 502 NUBOX_NO_DISPONIBLE', async () => {
+test('devolver: Nubox responde 503 → 502 NUBOX_NO_DISPONIBLE (paso login)', async () => {
   reiniciarEscenario();
   nubox.escenario.loginStatus = 503;
-  assertError(await llamar(devolver()), 502, 'NUBOX_NO_DISPONIBLE', true);
+  const r = await llamar(devolver());
+  assertError(r, 502, 'NUBOX_NO_DISPONIBLE', true);
+  const d = assertPaso(r, 'login', 'campo-rut');
+  assert.ok(d.pistas.includes('elemento-nunca-aparecio'), d.linea);
+  assert.equal(d.pantalla.formulario_login, false);
+});
+
+test('devolver: menú de Nubox cambió → 502 NUBOX_NO_DISPONIBLE (paso menu, acción precisa)', async () => {
+  reiniciarEscenario();
+  nubox.escenario.menuRenombrado = true;
+  const r = await llamar(devolver());
+  assertError(r, 502, 'NUBOX_NO_DISPONIBLE', true);
+  const d = assertPaso(r, 'menu', 'liquidaciones-de-sueldo');
+  assert.ok(d.pistas.includes('elemento-nunca-aparecio'), d.linea);
+  assert.ok(d.pantalla.textos_visibles.includes('Movimientos'), d.linea);
+  assert.ok(!d.pantalla.textos_visibles.includes('Liquidaciones de Sueldo'), d.linea);
+  // Los pasos anteriores terminaron y el que falló consumió el timeout de la acción (2 s)
+  assert.match(d.pasos_ms, /^login:\d+,menu:\d+$/);
+});
+
+test('devolver: un aviso tapa la pantalla → la pista dice que otro elemento tapa el clic', async () => {
+  reiniciarEscenario();
+  nubox.escenario.modalBloqueante = true;
+  const r = await llamar(devolver());
+  assertError(r, 502, 'NUBOX_NO_DISPONIBLE', true);
+  const d = assertPaso(r, 'menu', 'menu-remuneraciones-2');
+  assert.ok(d.pistas.includes('otro-elemento-tapa-el-clic'), d.linea);
+  assert.ok(d.pistas.includes('elemento-encontrado-pero-no-usable'), d.linea);
+  assert.equal(d.pantalla.dialogos_visibles, 1, d.linea);
+});
+
+test('devolver: empresas con el código al final → el resumen lo deja a la vista', async () => {
+  reiniciarEscenario();
+  nubox.escenario.empresasCodigoAlFinal = true;
+  const r = await llamar(devolver());
+  assertError(r, 404, 'EMPRESA_NO_ENCONTRADA', false);
+  const d = assertPaso(r, 'empresa', 'elegir-opcion');
+  assert.equal(d.opciones.exactas, 0);
+  assert.equal(d.opciones.empiezan_con_codigo, 0);
+  assert.equal(d.opciones.contienen_codigo, 3); // "(1001)", "(10012)" y "(21001)"
+  assert.equal(d.opciones.formas[0], 'a a a (####)');
 });
 
 test('devolver: Nubox inaccesible (conexión rechazada) → 502 NUBOX_NO_DISPONIBLE', async () => {
@@ -202,8 +300,11 @@ test('devolver: Nubox inaccesible (conexión rechazada) → 502 NUBOX_NO_DISPONI
   // error sea el rechazo de conexión y no un timeout de navegación.
   process.env.NUBOX_TIMEOUT_ACCION_MS = '6000';
   try {
-    assertError(await llamar(devolver()), 502, 'NUBOX_NO_DISPONIBLE', true);
+    const r = await llamar(devolver());
+    assertError(r, 502, 'NUBOX_NO_DISPONIBLE', true);
     assert.ok(logs.some((l) => l.includes('ERR_CONNECTION_REFUSED')), 'no se registró el rechazo de conexión');
+    const d = assertPaso(r, 'login', 'abrir-login');
+    assert.ok(d.pistas.includes('red-ERR_CONNECTION_REFUSED'), d.linea);
   } finally {
     process.env.NUBOX_TIMEOUT_ACCION_MS = '2000';
   }
@@ -214,7 +315,12 @@ test('devolver: Nubox rechaza las credenciales → 502 NUBOX_NO_DISPONIBLE', asy
   const original = process.env.NUBOX_PASSWORD;
   process.env.NUBOX_PASSWORD = 'clave-incorrecta';
   try {
-    assertError(await llamar(devolver()), 502, 'NUBOX_NO_DISPONIBLE', true);
+    const r = await llamar(devolver());
+    assertError(r, 502, 'NUBOX_NO_DISPONIBLE', true);
+    // Falla al esperar la aplicación, y la pantalla muestra que se quedó en el login
+    const d = assertPaso(r, 'login', 'esperar-inicio');
+    assert.equal(d.pantalla.formulario_login, true, d.linea);
+    assert.ok(!d.pantalla.textos_visibles.includes('Remuneraciones 2'), d.linea);
   } finally {
     process.env.NUBOX_PASSWORD = original;
   }
@@ -223,7 +329,9 @@ test('devolver: Nubox rechaza las credenciales → 502 NUBOX_NO_DISPONIBLE', asy
 test('devolver: Nubox entrega algo que no es PDF → 502 NUBOX_NO_DISPONIBLE', async () => {
   reiniciarEscenario();
   nubox.escenario.pdfInvalido = true;
-  assertError(await llamar(devolver()), 502, 'NUBOX_NO_DISPONIBLE', true);
+  const r = await llamar(devolver());
+  assertError(r, 502, 'NUBOX_NO_DISPONIBLE', true);
+  assertPaso(r, 'descarga', 'validar-pdf');
 });
 
 // ---------- Coincidencia exacta de empresa y trabajador ----------
@@ -240,7 +348,9 @@ test('devolver: código contenido en otro más largo → 404, no toma la otra em
 test('devolver: RUT contenido en otro o con otro DV → 404, no toma a otra persona', async () => {
   reiniciarEscenario();
   assertError(await llamar(devolver({ rut_trabajador: '2345678-5' })), 404, 'TRABAJADOR_NO_ENCONTRADO', false);
+  assert.equal(ultimoDiagnostico().opciones.contienen_cuerpo_en_otro_numero, 1);
   assertError(await llamar(devolver({ rut_trabajador: '12345678-K' })), 404, 'TRABAJADOR_NO_ENCONTRADO', false);
+  assert.equal(ultimoDiagnostico().opciones.mismo_cuerpo_otro_dv, 1);
 });
 
 test('devolver: con empresas de código parecido elige la exacta y su PDF', async () => {
@@ -266,6 +376,8 @@ test('devolver: extracción excede el tiempo máximo → 504 TIEMPO_AGOTADO a ti
   const r = await llamar(devolver());
   assertError(r, 504, 'TIEMPO_AGOTADO', true);
   assert.ok(r.ms < 4500, `respondió en ${r.ms} ms; debía cortar cerca de 3000 ms`);
+  // Aunque el corte viene de afuera del flujo, se sabe en qué paso iba (a los 3 s, en el login)
+  assertPaso(r, 'login');
 });
 
 test('devolver: cola llena más allá del máximo → 503 SERVICIO_OCUPADO; luego el cupo se libera', async () => {
@@ -324,8 +436,16 @@ test('los logs no contienen datos personales ni secretos', () => {
   const todo = logs.join('\n');
   if (process.env.MOSTRAR_LOGS) process.stdout.write(`\n--- logs capturados ---\n${todo}\n`);
   for (const prohibido of ['12345678', '12.345.678', '2345678', '11222333', CORREO, NOMBRE, 'Juana',
-    CREDENCIALES.rut, CREDENCIALES.clave, 'clave-incorrecta', API_KEY]) {
+    CREDENCIALES.rut, CREDENCIALES.clave, 'clave-incorrecta', API_KEY,
+    // Nombres de empresas y textos de Nubox: el diagnóstico solo muestra formas anónimas
+    'Demo', 'Contenedora', 'Prefijo', 'Aviso importante']) {
     assert.ok(!todo.includes(prohibido), `los logs contienen "${prohibido}"`);
+  }
+  // Hubo diagnósticos con resumen de opciones, y sus formas no tienen letras ni dígitos reales
+  const diagnosticos = logs.filter((l) => l.startsWith('devolver diagnostico '));
+  assert.ok(diagnosticos.some((l) => l.includes('"formas"')));
+  for (const linea of diagnosticos) {
+    for (const forma of linea.matchAll(/"formas":\[([^\]]*)\]/g)) assert.doesNotMatch(forma[1], /[b-zA-Z0-9]/, linea);
   }
   // Los errores del modo devolver se registran con su código
   assert.match(todo, /devolver error codigo=EMPRESA_NO_ENCONTRADA/);

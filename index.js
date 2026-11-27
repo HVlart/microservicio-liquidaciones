@@ -30,14 +30,38 @@ function claveValida(recibida, esperada) {
   return crypto.timingSafeEqual(hashRecibida, hashEsperada);
 }
 
-// Los mensajes de Playwright incluyen localizadores (con el RUT) y HTML de la página
-// (con nombres de trabajadores). Solo se conserva la primera línea, sin RUT, correos ni URLs.
-function resumirError(error) {
-  return String(error?.message || '')
-    .split('\n')[0]
+// Commit que está corriendo (Railway define RAILWAY_GIT_COMMIT_SHA en los despliegues desde
+// GitHub). Va en cada línea de log del modo "devolver" para saber qué versión atendió.
+const VERSION = (process.env.RAILWAY_GIT_COMMIT_SHA || 'local').slice(0, 7);
+
+// Quita de un texto URLs, correos y RUTs.
+function sanear(texto) {
+  return String(texto)
     .replace(/https?:\/\/\S+/g, '[url]')
     .replace(/\S+@\S+/g, '[correo]')
     .replace(/\d{1,2}\.?\d{3}\.?\d{3}(-?[\dkK])?/g, '[rut]');
+}
+
+// Los mensajes de Playwright incluyen localizadores (con el RUT) y HTML de la página
+// (con nombres de trabajadores). Solo se conserva la primera línea, sin RUT, correos ni URLs.
+function resumirError(error) {
+  return sanear(String(error?.message || '').split('\n')[0]);
+}
+
+// "login:9500,menu:30100" a partir de { login: 9500, menu: 30100 }.
+function formatearDuraciones(duraciones) {
+  const partes = Object.entries(duraciones || {}).map(([paso, ms]) => `${paso}:${ms}`);
+  return partes.length ? partes.join(',') : '-';
+}
+
+// Línea de diagnóstico de un error del modo "devolver". Lo que se agrega al error en
+// playwright.js ya es vocabulario fijo o formas anónimas; igual se sanea por si acaso.
+function lineaDiagnostico(codigo, error) {
+  const json = (valor) => (valor ? sanear(JSON.stringify(valor)) : '-');
+  return `devolver diagnostico codigo=${codigo} paso=${error?.paso || '-'} accion=${error?.accion || '-'}`
+    + ` version=${VERSION} pasos_ms=${formatearDuraciones(error?.duraciones)}`
+    + ` pistas=${(error?.pistas || []).join(',') || '-'}`
+    + ` pantalla=${json(error?.pantalla)} opciones=${json(error?.opciones)}`;
 }
 
 // Middleware de autenticación simple. Va antes de express.json() para no procesar
@@ -121,9 +145,10 @@ async function devolverLiquidacion(req, res) {
   corte.catch(() => {});
 
   try {
-    const { pdf, nombre_archivo } = await Promise.race([tarea, corte]);
+    const { pdf, nombre_archivo, duraciones } = await Promise.race([tarea, corte]);
     const duracion_ms = Date.now() - inicio;
-    console.log(`devolver ok empresa=${empresa} periodo=${periodo} bytes=${pdf.length} ms=${duracion_ms}`);
+    console.log(`devolver ok empresa=${empresa} periodo=${periodo} bytes=${pdf.length} ms=${duracion_ms}`
+      + ` version=${VERSION} pasos_ms=${formatearDuraciones(duraciones)}`);
     res.json({
       success: true,
       modo_entrega: 'devolver',
@@ -142,9 +167,11 @@ async function devolverLiquidacion(req, res) {
     });
   } catch (error) {
     const codigo = error?.codigo || 'ERROR_INTERNO';
-    console.error(`devolver error codigo=${codigo} empresa=${empresa} periodo=${periodo} ms=${Date.now() - inicio} detalle=${resumirError(error)}`);
+    console.error(`devolver error codigo=${codigo} paso=${error?.paso || '-'} accion=${error?.accion || '-'}`
+      + ` empresa=${empresa} periodo=${periodo} ms=${Date.now() - inicio} version=${VERSION} detalle=${resumirError(error)}`);
+    console.error(lineaDiagnostico(codigo, error));
     if (codigo === 'CLIENTE_DESCONECTADO' || res.headersSent) return;
-    responderError(res, codigo);
+    responderError(res, codigo, { paso: error?.paso });
   } finally {
     clearTimeout(timerCola);
     clearTimeout(timerExtraccion);
@@ -207,7 +234,7 @@ app.use((err, req, res, next) => {
 if (require.main === module) {
   const PORT = process.env.PORT || 3000;
   app.listen(PORT, () => {
-    console.log(`Microservicio corriendo en puerto ${PORT}`);
+    console.log(`Microservicio corriendo en puerto ${PORT} version=${VERSION}`);
   });
 }
 

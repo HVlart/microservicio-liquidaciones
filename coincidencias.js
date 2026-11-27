@@ -54,21 +54,86 @@ function coincideRut(textoOpcion, rut) {
 // tampoco puede aparecer en sus mensajes de error (que terminan en los logs).
 // Se clickea el mismo nodo cuyo texto se comparó (no "la opción n° i"), para que un re-render
 // de la lista entre la lectura y el click no lleve a elegir otra opción.
-async function elegirOpcionExacta(page, coincide, { timeoutMs, mensaje, intervaloMs = 250 }) {
+// Si falla, el error lleva `opciones`: el resumen anónimo (`resumir`) de lo último que se vio.
+async function elegirOpcionExacta(page, coincide, { timeoutMs, mensaje, intervaloMs = 250, resumir }) {
   const limite = Date.now() + timeoutMs;
+  const fallar = (texto, textos) => {
+    const error = new Error(texto);
+    if (resumir) error.opciones = resumir(textos);
+    return error;
+  };
   for (;;) {
     const nodos = await page.getByRole('option').elementHandles();
+    let textos;
     try {
-      const textos = await Promise.all(nodos.map((n) => n.innerText().catch(() => '')));
+      textos = await Promise.all(nodos.map((n) => n.innerText().catch(() => '')));
       const elegidos = nodos.filter((_, i) => coincide(textos[i]));
-      if (elegidos.length > 1) throw new Error(`${mensaje} (más de una opción coincide)`);
+      if (elegidos.length > 1) throw fallar(`${mensaje} (más de una opción coincide)`, textos);
       if (elegidos.length === 1) return await elegidos[0].click();
     } finally {
       await Promise.all(nodos.map((n) => n.dispose().catch(() => {})));
     }
-    if (Date.now() >= limite) throw new Error(mensaje);
+    if (Date.now() >= limite) throw fallar(mensaje, textos);
     await page.waitForTimeout(intervaloMs);
   }
 }
 
-module.exports = { coincideCodigoEmpresa, coincideRut, partirRut, elegirOpcionExacta };
+// ---------- Resúmenes anónimos de las opciones (para diagnosticar sin datos personales) ----------
+
+// Forma de un texto sin su contenido: cada palabra pasa a "a" y cada dígito a "#".
+// "12.345.678-5 Juana Prueba" → "##.###.###-# a a"; "C-010 - Empresa SpA" → "a-### - a a".
+// Sin dígitos ni letras originales, no puede contener un RUT, un nombre ni un código.
+function formaAnonima(texto) {
+  return normalizarTexto(texto).slice(0, 40).replace(/\p{L}+/gu, 'a').replace(/\p{N}/gu, '#');
+}
+
+// Hasta `max` formas distintas, en el orden en que aparecen.
+function formasDistintas(textos, max = 5) {
+  return [...new Set(textos.map(formaAnonima))].slice(0, max);
+}
+
+// Cuántas opciones de empresa calzan exacto, cuántas empiezan o contienen el código sin calzar
+// (pista de que el formato de Nubox es otro) y la forma de las primeras.
+function resumirOpcionesEmpresa(textos, codigo) {
+  const lista = textos || [];
+  const buscado = normalizarTexto(codigo).toLocaleUpperCase('es-CL');
+  const normal = lista.map((t) => normalizarTexto(t).toLocaleUpperCase('es-CL'));
+  return {
+    total: lista.length,
+    exactas: lista.filter((t) => coincideCodigoEmpresa(t, codigo)).length,
+    empiezan_con_codigo: buscado ? normal.filter((t) => t.startsWith(buscado)).length : 0,
+    contienen_codigo: buscado ? normal.filter((t) => t.includes(buscado)).length : 0,
+    formas: formasDistintas(lista)
+  };
+}
+
+// Cuántas opciones de colaborador muestran un RUT, cuántas calzan exacto, cuántas tienen el mismo
+// cuerpo con otro DV o contienen el cuerpo dentro de otro número, y la forma de las primeras.
+function resumirOpcionesRut(textos, rut) {
+  const lista = textos || [];
+  const buscado = partirRut(rut);
+  let conRut = 0, exactas = 0, otroDv = 0, contienenCuerpo = 0;
+  for (const texto of lista) {
+    const tokens = [...normalizarTexto(texto).matchAll(RUT_EN_TEXTO)].map((m) => ({
+      cuerpo: m[1].replace(/\./g, '').replace(/^0+/, ''), dv: m[2].toUpperCase()
+    }));
+    if (tokens.length) conRut++;
+    if (!buscado) continue;
+    if (tokens.some((t) => t.cuerpo === buscado.cuerpo && t.dv === buscado.dv)) exactas++;
+    else if (tokens.some((t) => t.cuerpo === buscado.cuerpo)) otroDv++;
+    else if (texto.replace(/\./g, '').includes(buscado.cuerpo)) contienenCuerpo++;
+  }
+  return {
+    total: lista.length,
+    con_rut: conRut,
+    exactas,
+    mismo_cuerpo_otro_dv: otroDv,
+    contienen_cuerpo_en_otro_numero: contienenCuerpo,
+    formas: formasDistintas(lista)
+  };
+}
+
+module.exports = {
+  coincideCodigoEmpresa, coincideRut, partirRut, elegirOpcionExacta,
+  formaAnonima, resumirOpcionesEmpresa, resumirOpcionesRut
+};

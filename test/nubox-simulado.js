@@ -107,7 +107,19 @@ function abrirMenu(id) {
 
 function crearNuboxSimulado() {
   // Escenario configurable por prueba
-  const escenario = { loginStatus: 200, pdfInvalido: false };
+  // - menuRenombrado: Nubox cambió el nombre del botón "Liquidaciones de Sueldo".
+  // - modalBloqueante: tras el login aparece un aviso que tapa toda la pantalla.
+  // - empresasCodigoAlFinal: las opciones de empresa muestran el código al final, no al inicio.
+  const escenario = { loginStatus: 200, pdfInvalido: false, menuRenombrado: false, modalBloqueante: false, empresasCodigoAlFinal: false };
+  const paginaApp = () => {
+    let pagina = PAGINA_APP;
+    if (escenario.menuRenombrado) pagina = pagina.replace('>Liquidaciones de Sueldo<', '>Liquidaciones<');
+    if (escenario.modalBloqueante) {
+      pagina = pagina.replace('</body>',
+        '<div role="dialog" aria-modal="true" style="position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:10">Aviso importante</div></body>');
+    }
+    return pagina;
+  };
   const peticiones = { nubox: 0 }; // peticiones recibidas: permite comprobar que no se consultó Nubox
 
   const server = http.createServer((req, res) => {
@@ -134,8 +146,11 @@ function crearNuboxSimulado() {
         const ok = rut === CREDENCIALES.rut && clave === CREDENCIALES.clave;
         return json(ok ? 200 : 401, { ok });
       }
-      if (url.pathname === '/app') return html(200, PAGINA_APP);
-      if (url.pathname === '/api/empresas') return json(200, EMPRESAS);
+      if (url.pathname === '/app') return html(200, paginaApp());
+      if (url.pathname === '/api/empresas') {
+        if (!escenario.empresasCodigoAlFinal) return json(200, EMPRESAS);
+        return json(200, EMPRESAS.map((e) => ({ ...e, nombre: e.nombre.replace(/^(\S+) - (.*)$/, '$2 ($1)') })));
+      }
       if (url.pathname === '/api/colaboradores') {
         return json(200, COLABORADORES[url.searchParams.get('empresa')] || []);
       }

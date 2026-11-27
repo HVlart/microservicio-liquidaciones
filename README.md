@@ -106,13 +106,15 @@ Todos los errores del modo `devolver` tienen esta forma:
   "success": false,
   "codigo": "DOCUMENTO_NO_ENCONTRADO",
   "error": "Nubox no muestra una liquidación para el trabajador en el período indicado",
-  "reintentable": false
+  "reintentable": false,
+  "paso": "acciones"
 }
 ```
 
 `codigo` es estable: es lo que debe usar gestion-contable para decidir. `error` es un texto
-legible que puede cambiar. Ni la respuesta ni los logs incluyen RUT, nombres, correos ni
-mensajes de Nubox.
+legible que puede cambiar. `paso` solo viene cuando el error ocurrió navegando Nubox, y es solo
+para diagnóstico (ver "Diagnóstico de errores"). Ni la respuesta ni los logs incluyen RUT,
+nombres, correos ni mensajes de Nubox.
 
 | `codigo` | HTTP | `reintentable` | Cuándo ocurre | Qué hacer |
 |---|---|---|---|---|
@@ -137,6 +139,50 @@ que algo no existe cuando el elemento no aparece dentro del tiempo de espera del
 para empresa y trabajador, 15 s para la liquidación). Si Nubox está muy lento podría dar un 404
 que no corresponde. Si gestion-contable sabe que el documento debería existir, conviene
 reintentar una vez más tarde.
+
+#### Diagnóstico de errores
+
+El flujo en Nubox tiene estos pasos, en orden:
+
+| `paso` | Qué hace | Código si falla |
+|---|---|---|
+| `login` | Abre el login, escribe RUT y clave, entra y espera que aparezca "Remuneraciones 2" | `NUBOX_NO_DISPONIBLE` |
+| `menu` | Remuneraciones 2 → Movimientos → Liquidaciones de Sueldo → abre el selector de empresa | `NUBOX_NO_DISPONIBLE` |
+| `empresa` | Elige la empresa por código exacto | `EMPRESA_NO_ENCONTRADA` |
+| `periodo` | Escribe el período y abre el selector de colaboradores | `NUBOX_NO_DISPONIBLE` |
+| `trabajador` | Elige al colaborador por RUT exacto | `TRABAJADOR_NO_ENCONTRADO` |
+| `acciones` | Espera el botón "Acciones" (si no aparece, no hay liquidación) | `DOCUMENTO_NO_ENCONTRADO` |
+| `descarga` | Acciones → Descargar PDF → Papel blanco → Descargar PDF, baja el PDF y lo valida | `NUBOX_NO_DISPONIBLE` |
+
+`TIEMPO_AGOTADO` y `CLIENTE_DESCONECTADO` también indican el paso en que iba el flujo al cortar.
+
+Cada error deja dos líneas en los logs:
+
+```
+devolver error codigo=NUBOX_NO_DISPONIBLE paso=menu accion=liquidaciones-de-sueldo empresa=C-010 periodo=2026-10 ms=41150 version=399f8ad detalle=locator.click: Timeout 30000ms exceeded.
+devolver diagnostico codigo=NUBOX_NO_DISPONIBLE paso=menu accion=liquidaciones-de-sueldo version=399f8ad pasos_ms=login:9800,menu:30050 pistas=elemento-nunca-aparecio pantalla={...} opciones=-
+```
+
+- `accion`: la acción en curso dentro del paso (p. ej. `campo-rut`, `esperar-inicio`,
+  `menu-remuneraciones-2`, `abrir-selector-colaboradores`, `papel-blanco`, `validar-pdf`).
+- `version`: commit que atendió (`RAILWAY_GIT_COMMIT_SHA`; `local` fuera de Railway). También
+  se registra al arrancar y en cada `devolver ok`.
+- `pasos_ms`: cuánto tardó cada paso hasta el que falló.
+- `pistas`, sacadas del detalle de Playwright: `elemento-nunca-aparecio`,
+  `elemento-encontrado-pero-no-usable`, `otro-elemento-tapa-el-clic` (p. ej. un aviso o modal),
+  `elemento-no-visible`, `elemento-deshabilitado`, `elemento-en-movimiento`,
+  `varios-elementos-coinciden`, `navegador-cerrado`, `red-ERR_…`.
+- `pantalla`: ruta de la página (dígitos como `#`), si sigue visible el formulario de login, qué
+  textos del flujo están visibles (de una lista fija) y cuántos diálogos, botones, opciones e
+  iframes hay.
+- `opciones` (solo en `empresa` y `trabajador`): resumen de las opciones vistas. Para empresa:
+  `total`, `exactas`, `empiezan_con_codigo`, `contienen_codigo`. Para trabajador: `total`,
+  `con_rut`, `exactas`, `mismo_cuerpo_otro_dv`, `contienen_cuerpo_en_otro_numero`. En ambos,
+  `formas`: hasta 5 formas distintas de las opciones, con cada palabra como `a` y cada dígito
+  como `#` (`"C-010 - Empresa SpA"` → `"a-### - a a"`, `"12.345.678-5 Juana"` →
+  `"##.###.###-# a"`).
+
+Nada de esto incluye RUT, nombres, correos, códigos ni textos de Nubox.
 
 ---
 

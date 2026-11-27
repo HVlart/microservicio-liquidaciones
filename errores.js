@@ -69,7 +69,10 @@ function crearError(codigo) {
   return error;
 }
 
-function responderError(res, codigo) {
+// `paso` (opcional) es el paso del flujo en Nubox donde ocurrió el error (vocabulario fijo de
+// playwright.js: login, menu, empresa, periodo, trabajador, acciones, descarga). Es solo para
+// diagnóstico: quien llama decide por `codigo` y `reintentable`.
+function responderError(res, codigo, { paso } = {}) {
   const codigoFinal = CATALOGO[codigo] ? codigo : 'ERROR_INTERNO';
   const { status, reintentable, mensaje } = CATALOGO[codigoFinal];
   if (codigoFinal === 'SERVICIO_OCUPADO') {
@@ -79,7 +82,8 @@ function responderError(res, codigo) {
     success: false,
     codigo: codigoFinal,
     error: mensaje,
-    reintentable
+    reintentable,
+    ...(typeof paso === 'string' && /^[a-z]+$/.test(paso) ? { paso } : {})
   });
 }
 
