@@ -1,87 +1,5 @@
 const { chromium } = require('playwright');
-const { Resend } = require('resend');
-const os = require('os');
-const path = require('path');
-const fs = require('fs');
 const { coincideCodigoEmpresa, coincideRut, elegirOpcionExacta } = require('./coincidencias');
-
-function renderEmailLiquidacion({ nombreTrabajador, mes, anio }) {
-  const nombre = nombreTrabajador || '';
-  return `
-<!DOCTYPE html>
-<html lang="es">
-  <body style="margin:0; padding:0; background-color:#F4F4F5;">
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#F4F4F5; padding:32px 16px;">
-      <tr>
-        <td align="center">
-          <table role="presentation" width="560" cellpadding="0" cellspacing="0" style="max-width:560px; width:100%; background-color:#FFFFFF; border-radius:12px; overflow:hidden;">
-            <tr>
-              <td align="center" style="padding:24px 24px 0 24px;">
-                <img src="https://lartconsultores.cl/lc_verde.png" width="120" height="99" alt="Lart Consultores" style="display:block;">
-              </td>
-            </tr>
-            <tr>
-              <td style="padding:16px 0 0 0;">
-                <div style="height:4px; line-height:4px; font-size:0; background-color:#16A34A;">&nbsp;</div>
-              </td>
-            </tr>
-            <tr>
-              <td align="center" style="padding:24px 24px 0 24px;">
-                <p style="margin:0; font-size:24px; font-weight:bold; color:#0F766E; text-align:center;">
-                  Tu liquidación de sueldo — ${mes} ${anio}
-                </p>
-              </td>
-            </tr>
-            <tr>
-              <td align="center" style="padding:16px 24px 0 24px;">
-                <span style="display:inline-block; background-color:#DCFCE7; color:#166534; font-size:13px; font-weight:bold; padding:6px 12px; border-radius:999px;">
-                  📎 Este correo incluye un archivo adjunto
-                </span>
-                <div style="color:#16A34A; font-size:20px; font-weight:bold; margin-top:8px;">▼</div>
-              </td>
-            </tr>
-            <tr>
-              <td style="padding:24px; font-size:15px; line-height:1.5; color:#1F2937;">
-                <p style="margin:0 0 16px 0;">Hola ${nombre},</p>
-                <p style="margin:0 0 16px 0;">Adjunto encontrarás tu liquidación de sueldo correspondiente a <strong>${mes} ${anio}</strong>.</p>
-                <p style="margin:0 0 16px 0;">Si tienes alguna consulta, no dudes en contactarnos.</p>
-                <p style="margin:0;">Atentamente,<br><strong>Lart Consultores</strong></p>
-              </td>
-            </tr>
-            <tr>
-              <td align="center" style="padding:24px; border-top:1px solid #E5E7EB;">
-                <img src="https://lartconsultores.cl/lc_verde.png" width="60" height="50" alt="Lart Consultores" style="display:block; opacity:0.6; margin:0 auto 12px auto;">
-                <p style="margin:0 0 8px 0; font-size:12px; color:#9CA3AF; text-align:center;">
-                  Este es un correo generado automáticamente por el sistema de Lart Consultores.
-                </p>
-                <p style="margin:0; font-size:12px; color:#9CA3AF; text-align:center;">
-                  ¿No reconoces esta notificación o sientes que es un error? <a href="https://lartconsultores.cl/reporta-un-problema" style="color:#16A34A;">Contáctanos</a>
-                </p>
-              </td>
-            </tr>
-          </table>
-        </td>
-      </tr>
-    </table>
-  </body>
-</html>`;
-}
-
-function renderTextoLiquidacion({ nombreTrabajador, mes, anio }) {
-  const nombre = nombreTrabajador || '';
-  return `Hola ${nombre},
-
-Adjunto encontrarás tu liquidación de sueldo correspondiente a ${mes} ${anio}.
-
-Si tienes alguna consulta, no dudes en contactarnos.
-
-Atentamente,
-Lart Consultores
-
----
-Este es un correo generado automáticamente por el sistema de Lart Consultores.
-¿No reconoces esta notificación o sientes que es un error? Contáctanos: https://lartconsultores.cl/reporta-un-problema`;
-}
 
 const NUBOX_LOGIN_URL_DEFECTO = 'https://web.nubox.com/Login';
 const NUBOX_PDF_ORIGEN_DEFECTO = 'https://app.nubox.com';
@@ -107,7 +25,7 @@ function lanzarNavegador() {
 }
 
 // Ejecuta un paso de la navegación y, si falla, etiqueta el error con un código estable
-// (error.codigo) sin tocar su mensaje: el modo "enviar" sigue respondiendo exactamente igual.
+// (error.codigo) sin tocar su mensaje.
 async function paso(codigo, fn) {
   try {
     return await fn();
@@ -125,8 +43,8 @@ function nombreArchivoLiquidacion(mes, anio) {
   return `Liquidacion_${nombreMesLiquidacion(mes, anio)}_${anio}.pdf`;
 }
 
-// Navegación por Nubox común a ambos modos de entrega: inicia sesión, ubica la liquidación
-// y descarga el PDF. No valida el contenido ni envía nada.
+// Navegación por Nubox: inicia sesión, ubica la liquidación y descarga el PDF.
+// No valida el contenido ni envía nada.
 async function descargarPdfLiquidacion(browser, { rut_trabajador, empresa_codigo, periodo }) {
   const { loginUrl, pdfOrigen, timeoutAccionMs } = configNubox();
 
@@ -235,56 +153,6 @@ async function descargarPdfLiquidacion(browser, { rut_trabajador, empresa_codigo
   });
 }
 
-// Modo "enviar" (solo si se pide explícitamente): obtiene la liquidación y la envía con Resend.
-async function extraerLiquidacion({ rut_trabajador, empresa_codigo, mes, anio, correo_trabajador, nombre_trabajador }) {
-  const resend = new Resend(process.env.RESEND_API_KEY);
-
-  const mesFormateado = String(mes).padStart(2, '0');
-  const periodo = `${mesFormateado}/${anio}`;
-
-  const browser = await lanzarNavegador();
-
-  try {
-    console.log(`Iniciando extracción: ${empresa_codigo} | ${periodo}`);
-
-    const { buffer: pdfBuffer } = await descargarPdfLiquidacion(browser, { rut_trabajador, empresa_codigo, periodo });
-
-    console.log(`PDF descargado: ${pdfBuffer.length} bytes`);
-
-    const pdfBase64 = pdfBuffer.toString('base64');
-    const nombreMes = nombreMesLiquidacion(mes, anio);
-
-    // ENVIAR CORREO
-    // Resend no lanza excepción si falla: devuelve { data, error }
-    const { error: errorCorreo } = await resend.emails.send({
-      from: process.env.FROM_EMAIL,
-      to: correo_trabajador,
-      subject: `Tu liquidación de sueldo — ${nombreMes} ${anio}`,
-      html: renderEmailLiquidacion({ nombreTrabajador: nombre_trabajador, mes: nombreMes, anio }),
-      text: renderTextoLiquidacion({ nombreTrabajador: nombre_trabajador, mes: nombreMes, anio }),
-      attachments: [
-        {
-          filename: nombreArchivoLiquidacion(mes, anio),
-          content: pdfBase64,
-        }
-      ]
-    });
-
-    if (errorCorreo) {
-      // Solo el tipo: el mensaje de Resend puede incluir el correo del destinatario
-      console.error('Error de Resend:', errorCorreo.name);
-      const error = new Error('CORREO_NO_ENVIADO');
-      error.statusCode = 502;
-      throw error;
-    }
-
-    console.log('Correo enviado');
-
-  } finally {
-    await browser.close();
-  }
-}
-
 // Modo "devolver": obtiene la liquidación y la entrega a quien llama, sin enviar correo.
 // `signal` permite abortar (tiempo agotado o cliente desconectado): se cierra Chromium de
 // inmediato y se lanza el motivo del aborto (un error con `codigo`).
@@ -303,7 +171,7 @@ async function obtenerLiquidacion({ rut_trabajador, empresa_codigo, mes, anio, s
 
     const { buffer, status } = await descargarPdfLiquidacion(browser, { rut_trabajador, empresa_codigo, periodo });
 
-    // A diferencia del modo "enviar", se verifica que lo descargado sea realmente un PDF.
+    // Se verifica que lo descargado sea realmente un PDF.
     const esPdf = status >= 200 && status < 300 && buffer.subarray(0, 5).toString('latin1') === '%PDF-';
     if (!esPdf) {
       const error = new Error(`Respuesta de Nubox no es un PDF (HTTP ${status}, ${buffer.length} bytes)`);
@@ -483,4 +351,4 @@ async function consultarSaldoVacaciones({ rut_trabajador, numero_cliente }) {
   }
 }
 
-module.exports = { extraerLiquidacion, obtenerLiquidacion, consultarSaldoVacaciones };
+module.exports = { obtenerLiquidacion, consultarSaldoVacaciones };

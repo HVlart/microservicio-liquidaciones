@@ -13,6 +13,11 @@ const CATALOGO = {
     reintentable: false,
     mensaje: 'Algún dato tiene un formato inválido'
   },
+  MODO_DESHABILITADO: {
+    status: 400,
+    reintentable: false,
+    mensaje: 'El modo de entrega "enviar" está deshabilitado; usar modo_entrega "devolver"'
+  },
   NO_AUTORIZADO: {
     status: 401,
     reintentable: false,

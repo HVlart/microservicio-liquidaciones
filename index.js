@@ -1,7 +1,7 @@
 require('dotenv').config();
 const crypto = require('crypto');
 const express = require('express');
-const { extraerLiquidacion, obtenerLiquidacion, consultarSaldoVacaciones } = require('./playwright');
+const { obtenerLiquidacion, consultarSaldoVacaciones } = require('./playwright');
 const { crearError, responderError } = require('./errores');
 const pLimit = require('p-limit');
 const limit = pLimit(Number(process.env.MAX_NAVEGADORES) || 3); // máximo 3 Chromium simultáneos
@@ -16,8 +16,6 @@ function tiemposDevolver() {
     extraccionMs: Number(process.env.TIEMPO_MAX_EXTRACCION_MS) || TIEMPO_MAX_EXTRACCION_DEFECTO_MS
   };
 }
-
-const MODOS_ENTREGA = ['enviar', 'devolver'];
 
 const app = express();
 app.set('trust proxy', 1); // Railway antepone un proxy; sin esto req.ip sería la IP del proxy
@@ -153,46 +151,23 @@ async function devolverLiquidacion(req, res) {
   }
 }
 
+// modo_entrega es obligatorio y solo se acepta "devolver"; cualquier otra cosa se rechaza con 400
+// antes de consultar Nubox. El modo "enviar" (el microservicio enviaba el correo con Resend) se retiró:
+// gestion-contable envía el correo con su propia función.
 app.post('/extraer-liquidacion', async (req, res) => {
-  // modo_entrega es obligatorio: sin él (o con un valor desconocido) se responde 400 antes de
-  // consultar Nubox o enviar correos. Antes, su ausencia significaba "enviar": un olvido de
-  // quien llama terminaba en un correo real al trabajador.
   const modoEntrega = req.body?.modo_entrega;
   if (modoEntrega === undefined || modoEntrega === null || modoEntrega === '') {
     return responderError(res, 'DATOS_INCOMPLETOS');
   }
-  if (!MODOS_ENTREGA.includes(modoEntrega)) {
+  if (modoEntrega === 'enviar') {
+    // Sin datos de la solicitud: solo deja rastro de que alguien sigue pidiendo el modo retirado.
+    console.warn(`extraer-liquidacion rechazada codigo=MODO_DESHABILITADO ip=${req.ip}`);
+    return responderError(res, 'MODO_DESHABILITADO');
+  }
+  if (modoEntrega !== 'devolver') {
     return responderError(res, 'DATOS_INVALIDOS');
   }
-  if (modoEntrega === 'devolver') {
-    return devolverLiquidacion(req, res);
-  }
-
-  // Modo "enviar" (pedido explícitamente): comportamiento original.
-  const { rut_trabajador, empresa_codigo, mes, anio, correo_trabajador, nombre_trabajador } = req.body;
-
-  if (!rut_trabajador || !empresa_codigo || !mes || !anio || !correo_trabajador) {
-    return res.status(400).json({ error: 'Datos incompletos' });
-  }
-
-  try {
-    await limit(() =>
-      extraerLiquidacion({
-        rut_trabajador,
-        empresa_codigo,
-        mes,
-        anio,
-        correo_trabajador,
-        nombre_trabajador
-      })
-    );
-    res.json({ success: true, mensaje: 'Liquidación enviada correctamente' });
-  } catch (error) {
-    const mensaje = resumirError(error);
-    console.error('Error en extracción:', mensaje);
-    const status = error.statusCode || 500;
-    res.status(status).json({ error: mensaje || 'Error al procesar la liquidación' });
-  }
+  return devolverLiquidacion(req, res);
 });
 
 app.post('/consultar-saldo-vacaciones', async (req, res) => {
