@@ -5,12 +5,12 @@ remuneraciones.
 
 | Endpoint | Qué hace | ¿Envía correo? |
 |---|---|---|
-| `POST /extraer-liquidacion` | Obtiene el PDF de la liquidación de sueldo de un trabajador y período | Solo en modo `enviar` (por defecto) |
+| `POST /extraer-liquidacion` | Obtiene el PDF de la liquidación de sueldo de un trabajador y período | No: devuelve el PDF a quien llama |
 | `POST /consultar-saldo-vacaciones` | Devuelve el saldo de vacaciones (JSON) | No |
 | `GET /health` | Estado del servicio | No |
 
-`/extraer-liquidacion` es el único endpoint que obtiene un documento de Nubox y lo envía por
-correo. No hay endpoint de certificado de sueldo.
+El microservicio no envía correos: el modo `enviar` y su envío con Resend se retiraron.
+gestion-contable envía el correo con su propia función. No hay endpoint de certificado de sueldo.
 
 Todas las rutas exigen la cabecera `x-api-key` (variable `API_SECRET_KEY`). Sin ella se
 responde `401 {"error":"No autorizado","codigo":"NO_AUTORIZADO"}`.
@@ -19,13 +19,18 @@ responde `401 {"error":"No autorizado","codigo":"NO_AUTORIZADO"}`.
 
 ## `POST /extraer-liquidacion`
 
-El campo `modo_entrega` elige qué se hace con el PDF:
+El campo `modo_entrega` es **obligatorio** y el único valor aceptado es `"devolver"`: el
+microservicio **solo obtiene** el PDF y lo devuelve a quien llama, sin enviar correo.
 
-| `modo_entrega` | Comportamiento |
+| `modo_entrega` | Respuesta |
 |---|---|
-| ausente o `"enviar"` | **Comportamiento original, sin cambios.** El microservicio envía el PDF al trabajador con Resend. |
-| `"devolver"` | El microservicio **solo obtiene** el PDF y lo devuelve a quien llama. **No envía correo.** Lo usa gestion-contable, que envía el correo con su propia función. |
-| cualquier otro valor | `400 DATOS_INVALIDOS` |
+| `"devolver"` | Se obtiene el PDF (ver abajo) |
+| ausente, `null` o `""` | `400 DATOS_INCOMPLETOS` |
+| `"enviar"` | `400 MODO_DESHABILITADO` (modo retirado; antes el microservicio enviaba el correo con Resend) |
+| cualquier otro valor (distingue mayúsculas: `"DEVOLVER"` no vale) | `400 DATOS_INVALIDOS` |
+
+En los tres casos de error no se consulta Nubox. Antes, si faltaba el campo se asumía
+`"enviar"`: un olvido de quien llama terminaba en un correo real al trabajador.
 
 ### Modo `devolver`
 
@@ -77,8 +82,8 @@ Content-Type: application/json
 ```
 
 - `contenido_base64`: el PDF completo en base64 estándar (RFC 4648, sin saltos de línea).
-- `nombre_archivo`: el mismo nombre que hoy lleva el adjunto del modo `enviar`, para que el
-  correo que envíe gestion-contable se vea igual.
+- `nombre_archivo`: el mismo nombre que llevaba el adjunto del antiguo modo `enviar`, para que
+  el correo que envía gestion-contable se vea igual.
 - `sha256` (hex) y `tamano_bytes` se calculan sobre el PDF decodificado; sirven para verificar
   integridad o deduplicar.
 - Antes de responder se verifica que el archivo descargado sea realmente un PDF (empieza con
@@ -111,7 +116,8 @@ mensajes de Nubox.
 
 | `codigo` | HTTP | `reintentable` | Cuándo ocurre | Qué hacer |
 |---|---|---|---|---|
-| `DATOS_INCOMPLETOS` | 400 | no | Falta `rut_trabajador`, `empresa_codigo`, `mes` o `anio` | Corregir la solicitud |
+| `DATOS_INCOMPLETOS` | 400 | no | Falta `modo_entrega`, `rut_trabajador`, `empresa_codigo`, `mes` o `anio` | Corregir la solicitud |
+| `MODO_DESHABILITADO` | 400 | no | `modo_entrega` es `"enviar"`, que se retiró | Usar `"devolver"` |
 | `DATOS_INVALIDOS` | 400 | no | Formato inválido (RUT sin guion, mes fuera de 1-12, año fuera de rango, `modo_entrega` desconocido, JSON malformado) | Corregir la solicitud |
 | `NO_AUTORIZADO` | 401 | no | `x-api-key` ausente o incorrecta | Revisar la clave |
 | `EMPRESA_NO_ENCONTRADA` | 404 | no | La empresa no aparece en el selector de Nubox | Revisar `empresa_codigo` |
@@ -131,26 +137,6 @@ que algo no existe cuando el elemento no aparece dentro del tiempo de espera del
 para empresa y trabajador, 15 s para la liquidación). Si Nubox está muy lento podría dar un 404
 que no corresponde. Si gestion-contable sabe que el documento debería existir, conviene
 reintentar una vez más tarde.
-
-### Modo `enviar` (por defecto, sin cambios)
-
-```json
-{
-  "rut_trabajador": "12345678-5",
-  "empresa_codigo": "1001",
-  "mes": 10,
-  "anio": 2026,
-  "correo_trabajador": "trabajador@example.com",
-  "nombre_trabajador": "Nombre Apellido"
-}
-```
-
-- Éxito: `200 {"success": true, "mensaje": "Liquidación enviada correctamente"}`
-- Faltan datos: `400 {"error": "Datos incompletos"}`
-- Resend no envió: `502 {"error": "CORREO_NO_ENVIADO"}`
-- Otros errores: `500` (u otro código) con `{"error": "<resumen sin datos personales>"}`
-
-Se mantiene mientras gestion-contable migra al modo `devolver`.
 
 ---
 
@@ -187,15 +173,6 @@ Como una obtención dura 20 a 40 s, una cuarta solicitud simultánea puede esper
 de 30 s y recibir `SERVICIO_OCUPADO`. **gestion-contable no debería enviar más de 3 solicitudes
 a la vez**; para envíos masivos conviene encolarlos de su lado y respetar `Retry-After`.
 
-### Modo `enviar`: sin límite total
-
-El modo `enviar` no tiene tope total (se dejó igual para no cambiar su comportamiento):
-
-- La espera en cola no tiene límite.
-- Cada acción de Playwright espera hasta 30 s (hasta 15 s el botón "Acciones"); un paso trabado
-  falla a los 30 s, pero no hay tope para la suma de pasos.
-- Éxito típico: igual que `devolver`, más ~1 s del envío con Resend.
-
 ---
 
 ## Variables de entorno
@@ -204,7 +181,6 @@ El modo `enviar` no tiene tope total (se dejó igual para no cambiar su comporta
 |---|---|---|---|
 | `API_SECRET_KEY` | sí | | Clave que se espera en `x-api-key` |
 | `NUBOX_RUT`, `NUBOX_PASSWORD` | sí | | Credenciales de Nubox |
-| `RESEND_API_KEY`, `FROM_EMAIL` | solo modo `enviar` | | Envío con Resend |
 | `PORT` | no | `3000` | Puerto HTTP |
 | `MAX_NAVEGADORES` | no | `3` | Chromium simultáneos |
 | `TIEMPO_MAX_COLA_MS` | no | `30000` | Espera máxima en cola (modo `devolver`) |
@@ -221,18 +197,20 @@ El modo `enviar` no tiene tope total (se dejó igual para no cambiar su comporta
 npm test
 ```
 
-Levantan un **Nubox simulado** y un **Resend simulado** en local (`test/nubox-simulado.js`) y
+Levantan un **Nubox simulado** en local (`test/nubox-simulado.js`) y
 recorren el flujo real de Playwright con Chromium contra ellos. Necesitan Chromium de
 Playwright (`npx playwright install chromium`). Tardan unos 2 minutos porque el flujo tiene
 esperas fijas.
 
 Las pruebas fijan todas las variables antes de cargar el microservicio. Como `dotenv` no
-sobrescribe variables ya definidas, el `.env` local nunca hace que las pruebas usen el Nubox o
-el Resend reales.
+sobrescribe variables ya definidas, el `.env` local nunca hace que las pruebas usen el Nubox
+real.
 
 Qué se cubre: éxito del modo `devolver`, cada código de error (incluidos Nubox caído, conexión
 rechazada, credenciales rechazadas, archivo que no es PDF, tiempo agotado, cola llena y cliente
 que corta la conexión), que la empresa y el trabajador se elijan por coincidencia exacta (el
 Nubox simulado incluye códigos y RUTs contenidos en otros; además hay pruebas unitarias en
-`test/coincidencias.test.js`), que el modo `enviar` siga igual, y que los logs no contengan RUT,
+`test/coincidencias.test.js`), que sin `modo_entrega`, con `"enviar"` o con un valor desconocido
+se responda 400 sin consultar Nubox, que no quede código de envío de correos, y que los logs no
+contengan RUT,
 nombres, correos ni secretos. Con `MOSTRAR_LOGS=1 npm test` se imprimen los logs capturados.

@@ -1,6 +1,6 @@
 // Nubox simulado para pruebas locales. Reproduce solo lo que recorre playwright.js:
 // login, menú de Remuneraciones, selector de empresa, período, colaborador, menú "Acciones"
-// y la descarga del PDF. También simula la API de Resend (POST /emails).
+// y la descarga del PDF.
 const http = require('http');
 
 const CREDENCIALES = { rut: '11111111-1', clave: 'clave-prueba' };
@@ -108,11 +108,11 @@ function abrirMenu(id) {
 function crearNuboxSimulado() {
   // Escenario configurable por prueba
   const escenario = { loginStatus: 200, pdfInvalido: false };
-  const correos = []; // correos recibidos por el Resend simulado
-  const resend = { fallar: false };
+  const peticiones = { nubox: 0 }; // peticiones recibidas: permite comprobar que no se consultó Nubox
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
+    peticiones.nubox++;
     let cuerpo = '';
     req.on('data', (c) => { cuerpo += c; });
     req.on('end', () => {
@@ -148,19 +148,13 @@ function crearNuboxSimulado() {
         res.writeHead(200, { 'content-type': 'application/pdf' });
         return res.end(escenario.pdfInvalido ? '<html>Sesión expirada</html>' : pdfDe(id));
       }
-      if (url.pathname === '/emails' && req.method === 'POST') {
-        correos.push(JSON.parse(cuerpo));
-        if (resend.fallar) return json(422, { name: 'validation_error', message: 'Fallo simulado', statusCode: 422 });
-        return json(200, { id: 'correo-simulado' });
-      }
       html(404, 'no encontrado');
     });
   });
 
   return {
     escenario,
-    correos,
-    resend,
+    peticiones,
     PDF,
     iniciar: () => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`))),
     detener: () => new Promise((resolve) => server.close(resolve))

@@ -1,4 +1,4 @@
-// Pruebas locales del endpoint /extraer-liquidacion contra un Nubox y un Resend simulados.
+// Pruebas locales del endpoint /extraer-liquidacion contra un Nubox simulado.
 // Ejecutar con: npm test   (requiere Chromium de Playwright instalado)
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -16,7 +16,7 @@ let servidor;
 const logs = [];
 
 // Las variables se fijan ANTES de cargar el microservicio: dotenv no sobrescribe valores ya
-// definidos, así que el .env local nunca hace que las pruebas toquen el Nubox o Resend reales.
+// definidos, así que el .env local nunca hace que las pruebas toquen el Nubox real.
 before(async () => {
   const nuboxUrl = await nubox.iniciar();
   Object.assign(process.env, {
@@ -26,9 +26,6 @@ before(async () => {
     NUBOX_RUT: CREDENCIALES.rut,
     NUBOX_PASSWORD: CREDENCIALES.clave,
     NUBOX_TIMEOUT_ACCION_MS: '2000',
-    RESEND_API_KEY: 're_prueba',
-    RESEND_BASE_URL: nuboxUrl,
-    FROM_EMAIL: 'pruebas@example.com',
     MAX_NAVEGADORES: '1'
   });
 
@@ -49,7 +46,6 @@ after(async () => {
 
 function reiniciarEscenario() {
   Object.assign(nubox.escenario, { loginStatus: 200, pdfInvalido: false });
-  nubox.resend.fallar = false;
   process.env.NUBOX_LOGIN_URL = process.env.NUBOX_PDF_ORIGEN + '/Login';
   delete process.env.TIEMPO_MAX_EXTRACCION_MS;
   delete process.env.TIEMPO_MAX_COLA_MS;
@@ -94,6 +90,54 @@ test('devolver con datos faltantes → 400 DATOS_INCOMPLETOS', async () => {
   assertError(await llamar(devolver({ mes: '' })), 400, 'DATOS_INCOMPLETOS', false);
 });
 
+// ---------- modo_entrega obligatorio ----------
+// Solo se acepta "devolver". Sin modo_entrega, con "enviar" (retirado) o con un valor desconocido
+// se responde 400 sin consultar Nubox. Antes, la ausencia significaba "enviar" y terminaba en un
+// correo real al trabajador; hoy el microservicio ya no tiene código para enviar correos.
+
+// Cuerpo como el que mandaba el modo "enviar" antiguo (con correo y nombre del trabajador)
+const cuerpoAntiguoEnviar = (extra = {}) => ({
+  rut_trabajador: RUT, empresa_codigo: '1001', mes: 10, anio: 2026,
+  correo_trabajador: CORREO, nombre_trabajador: NOMBRE, ...extra
+});
+
+async function sinConsultarNubox(fn) {
+  const nuboxAntes = nubox.peticiones.nubox;
+  await fn();
+  // Margen para que una extracción iniciada por error alcance a pegarle a Nubox
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(nubox.peticiones.nubox, nuboxAntes, 'se consultó Nubox');
+}
+
+test('sin modo_entrega (con el cuerpo del antiguo "enviar") → 400 DATOS_INCOMPLETOS, sin consultar Nubox', async () => {
+  reiniciarEscenario();
+  await sinConsultarNubox(async () => {
+    assertError(await llamar(cuerpoAntiguoEnviar()), 400, 'DATOS_INCOMPLETOS', false);
+    assertError(await llamar(cuerpoAntiguoEnviar({ modo_entrega: null })), 400, 'DATOS_INCOMPLETOS', false);
+    assertError(await llamar(cuerpoAntiguoEnviar({ modo_entrega: '' })), 400, 'DATOS_INCOMPLETOS', false);
+    assertError(await llamar({}), 400, 'DATOS_INCOMPLETOS', false);
+  });
+});
+
+test('modo_entrega "enviar" → 400 MODO_DESHABILITADO, sin consultar Nubox', async () => {
+  reiniciarEscenario();
+  await sinConsultarNubox(async () => {
+    assertError(await llamar(cuerpoAntiguoEnviar({ modo_entrega: 'enviar' })), 400, 'MODO_DESHABILITADO', false);
+    // También con un cuerpo incompleto: el modo se revisa antes que el resto de los datos
+    assertError(await llamar({ modo_entrega: 'enviar' }), 400, 'MODO_DESHABILITADO', false);
+  });
+  assert.ok(logs.some((l) => l.includes('extraer-liquidacion rechazada codigo=MODO_DESHABILITADO')));
+});
+
+test('modo_entrega desconocido → 400 DATOS_INVALIDOS, sin consultar Nubox', async () => {
+  reiniciarEscenario();
+  await sinConsultarNubox(async () => {
+    for (const modo of ['fax', 'ENVIAR', 'Devolver', ' enviar', 'enviar ', 1, true, ['enviar'], { modo: 'enviar' }]) {
+      assertError(await llamar(cuerpoAntiguoEnviar({ modo_entrega: modo })), 400, 'DATOS_INVALIDOS', false);
+    }
+  });
+});
+
 test('datos con formato inválido → 400 DATOS_INVALIDOS', async () => {
   assertError(await llamar(devolver({ mes: 13 })), 400, 'DATOS_INVALIDOS', false);
   assertError(await llamar(devolver({ anio: '26' })), 400, 'DATOS_INVALIDOS', false);
@@ -103,9 +147,8 @@ test('datos con formato inválido → 400 DATOS_INVALIDOS', async () => {
 
 // ---------- Modo devolver: éxito ----------
 
-test('devolver: éxito → 200 con el PDF en base64 y sin enviar correo', async () => {
+test('devolver: éxito → 200 con el PDF en base64', async () => {
   reiniciarEscenario();
-  const correosAntes = nubox.correos.length;
   const r = await llamar(devolver({ mes: '10', anio: '2026', correo_trabajador: CORREO }));
   assert.equal(r.status, 200, r.texto);
   assert.equal(r.body.success, true);
@@ -122,7 +165,6 @@ test('devolver: éxito → 200 con el PDF en base64 y sin enviar correo', async 
   assert.equal(d.tamano_bytes, pdf.length);
   assert.equal(d.sha256, crypto.createHash('sha256').update(pdf).digest('hex'));
   assert.equal(typeof r.body.duracion_ms, 'number');
-  assert.equal(nubox.correos.length, correosAntes, 'el modo devolver no debe enviar correos');
 });
 
 // ---------- Modo devolver: errores de Nubox ----------
@@ -261,40 +303,18 @@ test('devolver: si quien llama corta la conexión, se cierra Chromium y se liber
   assert.ok(logs.some((l) => l.includes('devolver error codigo=CLIENTE_DESCONECTADO')));
 });
 
-// ---------- Modo enviar (por defecto): sin cambios ----------
+// ---------- Sin código de correo ----------
 
-test('enviar (por defecto): obtiene el PDF y lo envía por Resend como antes', async () => {
-  reiniciarEscenario();
-  const correosAntes = nubox.correos.length;
-  const r = await llamar({
-    rut_trabajador: RUT, empresa_codigo: '1001', mes: 10, anio: 2026,
-    correo_trabajador: CORREO, nombre_trabajador: NOMBRE
-  });
-  assert.equal(r.status, 200, r.texto);
-  assert.deepEqual(r.body, { success: true, mensaje: 'Liquidación enviada correctamente' });
-  assert.equal(nubox.correos.length, correosAntes + 1);
-  const correo = nubox.correos.at(-1);
-  assert.deepEqual([].concat(correo.to), [CORREO]);
-  assert.equal(correo.subject, 'Tu liquidación de sueldo — octubre 2026');
-  assert.equal(correo.attachments[0].filename, 'Liquidacion_octubre_2026.pdf');
-  assert.ok(Buffer.from(correo.attachments[0].content, 'base64').equals(nubox.PDF));
-});
-
-test('enviar: si Resend falla → 502 CORREO_NO_ENVIADO (como antes)', async () => {
-  reiniciarEscenario();
-  nubox.resend.fallar = true;
-  const r = await llamar({
-    modo_entrega: 'enviar', rut_trabajador: RUT, empresa_codigo: '1001', mes: 10, anio: 2026,
-    correo_trabajador: CORREO
-  });
-  assert.equal(r.status, 502);
-  assert.deepEqual(r.body, { error: 'CORREO_NO_ENVIADO' });
-});
-
-test('enviar: sin correo → 400 "Datos incompletos" (como antes)', async () => {
-  const r = await llamar({ rut_trabajador: RUT, empresa_codigo: '1001', mes: 10, anio: 2026 });
-  assert.equal(r.status, 400);
-  assert.deepEqual(r.body, { error: 'Datos incompletos' });
+test('el microservicio ya no envía correos: sin Resend ni variables de correo', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const raiz = path.join(__dirname, '..');
+  const pkg = JSON.parse(fs.readFileSync(path.join(raiz, 'package.json'), 'utf8'));
+  assert.ok(!('resend' in (pkg.dependencies || {})), 'resend sigue en package.json');
+  for (const archivo of ['index.js', 'playwright.js', 'errores.js', 'coincidencias.js']) {
+    const codigo = fs.readFileSync(path.join(raiz, archivo), 'utf8');
+    assert.doesNotMatch(codigo, /require\(['"]resend['"]\)|RESEND_API_KEY|FROM_EMAIL|emails\.send/, archivo);
+  }
 });
 
 // ---------- Logs ----------
@@ -304,7 +324,7 @@ test('los logs no contienen datos personales ni secretos', () => {
   const todo = logs.join('\n');
   if (process.env.MOSTRAR_LOGS) process.stdout.write(`\n--- logs capturados ---\n${todo}\n`);
   for (const prohibido of ['12345678', '12.345.678', '2345678', '11222333', CORREO, NOMBRE, 'Juana',
-    CREDENCIALES.rut, CREDENCIALES.clave, 'clave-incorrecta', API_KEY, 're_prueba']) {
+    CREDENCIALES.rut, CREDENCIALES.clave, 'clave-incorrecta', API_KEY]) {
     assert.ok(!todo.includes(prohibido), `los logs contienen "${prohibido}"`);
   }
   // Los errores del modo devolver se registran con su código

@@ -6,12 +6,17 @@ const CATALOGO = {
   DATOS_INCOMPLETOS: {
     status: 400,
     reintentable: false,
-    mensaje: 'Faltan datos obligatorios: rut_trabajador, empresa_codigo, mes y anio'
+    mensaje: 'Faltan datos obligatorios: modo_entrega, rut_trabajador, empresa_codigo, mes y anio'
   },
   DATOS_INVALIDOS: {
     status: 400,
     reintentable: false,
     mensaje: 'Algún dato tiene un formato inválido'
+  },
+  MODO_DESHABILITADO: {
+    status: 400,
+    reintentable: false,
+    mensaje: 'El modo de entrega "enviar" está deshabilitado; usar modo_entrega "devolver"'
   },
   NO_AUTORIZADO: {
     status: 401,
