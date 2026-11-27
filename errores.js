@@ -6,7 +6,7 @@ const CATALOGO = {
   DATOS_INCOMPLETOS: {
     status: 400,
     reintentable: false,
-    mensaje: 'Faltan datos obligatorios: rut_trabajador, empresa_codigo, mes y anio'
+    mensaje: 'Faltan datos obligatorios: modo_entrega, rut_trabajador, empresa_codigo, mes y anio'
   },
   DATOS_INVALIDOS: {
     status: 400,

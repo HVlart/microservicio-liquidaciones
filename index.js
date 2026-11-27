@@ -154,7 +154,13 @@ async function devolverLiquidacion(req, res) {
 }
 
 app.post('/extraer-liquidacion', async (req, res) => {
-  const modoEntrega = req.body?.modo_entrega ?? 'enviar';
+  // modo_entrega es obligatorio: sin él (o con un valor desconocido) se responde 400 antes de
+  // consultar Nubox o enviar correos. Antes, su ausencia significaba "enviar": un olvido de
+  // quien llama terminaba en un correo real al trabajador.
+  const modoEntrega = req.body?.modo_entrega;
+  if (modoEntrega === undefined || modoEntrega === null || modoEntrega === '') {
+    return responderError(res, 'DATOS_INCOMPLETOS');
+  }
   if (!MODOS_ENTREGA.includes(modoEntrega)) {
     return responderError(res, 'DATOS_INVALIDOS');
   }
@@ -162,7 +168,7 @@ app.post('/extraer-liquidacion', async (req, res) => {
     return devolverLiquidacion(req, res);
   }
 
-  // Modo "enviar" (por defecto): comportamiento original, sin cambios.
+  // Modo "enviar" (pedido explícitamente): comportamiento original.
   const { rut_trabajador, empresa_codigo, mes, anio, correo_trabajador, nombre_trabajador } = req.body;
 
   if (!rut_trabajador || !empresa_codigo || !mes || !anio || !correo_trabajador) {

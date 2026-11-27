@@ -94,6 +94,44 @@ test('devolver con datos faltantes → 400 DATOS_INCOMPLETOS', async () => {
   assertError(await llamar(devolver({ mes: '' })), 400, 'DATOS_INCOMPLETOS', false);
 });
 
+// ---------- modo_entrega obligatorio ----------
+// Sin modo_entrega (o con uno desconocido) se responde 400 sin consultar Nubox ni enviar correo.
+// Antes, su ausencia significaba "enviar" y terminaba en un correo real al trabajador.
+
+const enviarCompleto = (extra = {}) => ({
+  rut_trabajador: RUT, empresa_codigo: '1001', mes: 10, anio: 2026,
+  correo_trabajador: CORREO, nombre_trabajador: NOMBRE, ...extra
+});
+
+async function sinTocarNuboxNiResend(fn) {
+  const nuboxAntes = nubox.peticiones.nubox;
+  const correosAntes = nubox.correos.length;
+  await fn();
+  // Margen para que una extracción iniciada por error alcance a pegarle a Nubox
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(nubox.peticiones.nubox, nuboxAntes, 'se consultó Nubox');
+  assert.equal(nubox.correos.length, correosAntes, 'se envió un correo');
+}
+
+test('sin modo_entrega (con todos los datos de "enviar") → 400 DATOS_INCOMPLETOS, sin Nubox ni correo', async () => {
+  reiniciarEscenario();
+  await sinTocarNuboxNiResend(async () => {
+    assertError(await llamar(enviarCompleto()), 400, 'DATOS_INCOMPLETOS', false);
+    assertError(await llamar(enviarCompleto({ modo_entrega: null })), 400, 'DATOS_INCOMPLETOS', false);
+    assertError(await llamar(enviarCompleto({ modo_entrega: '' })), 400, 'DATOS_INCOMPLETOS', false);
+    assertError(await llamar({}), 400, 'DATOS_INCOMPLETOS', false);
+  });
+});
+
+test('modo_entrega desconocido → 400 DATOS_INVALIDOS, sin Nubox ni correo', async () => {
+  reiniciarEscenario();
+  await sinTocarNuboxNiResend(async () => {
+    for (const modo of ['fax', 'ENVIAR', 'Devolver', ' enviar', 'enviar ', 1, true, ['enviar'], { modo: 'enviar' }]) {
+      assertError(await llamar(enviarCompleto({ modo_entrega: modo })), 400, 'DATOS_INVALIDOS', false);
+    }
+  });
+});
+
 test('datos con formato inválido → 400 DATOS_INVALIDOS', async () => {
   assertError(await llamar(devolver({ mes: 13 })), 400, 'DATOS_INVALIDOS', false);
   assertError(await llamar(devolver({ anio: '26' })), 400, 'DATOS_INVALIDOS', false);
@@ -261,13 +299,13 @@ test('devolver: si quien llama corta la conexión, se cierra Chromium y se liber
   assert.ok(logs.some((l) => l.includes('devolver error codigo=CLIENTE_DESCONECTADO')));
 });
 
-// ---------- Modo enviar (por defecto): sin cambios ----------
+// ---------- Modo enviar (explícito): sin cambios ----------
 
-test('enviar (por defecto): obtiene el PDF y lo envía por Resend como antes', async () => {
+test('enviar (explícito): obtiene el PDF y lo envía por Resend como antes', async () => {
   reiniciarEscenario();
   const correosAntes = nubox.correos.length;
   const r = await llamar({
-    rut_trabajador: RUT, empresa_codigo: '1001', mes: 10, anio: 2026,
+    modo_entrega: 'enviar', rut_trabajador: RUT, empresa_codigo: '1001', mes: 10, anio: 2026,
     correo_trabajador: CORREO, nombre_trabajador: NOMBRE
   });
   assert.equal(r.status, 200, r.texto);
@@ -292,7 +330,7 @@ test('enviar: si Resend falla → 502 CORREO_NO_ENVIADO (como antes)', async () 
 });
 
 test('enviar: sin correo → 400 "Datos incompletos" (como antes)', async () => {
-  const r = await llamar({ rut_trabajador: RUT, empresa_codigo: '1001', mes: 10, anio: 2026 });
+  const r = await llamar({ modo_entrega: 'enviar', rut_trabajador: RUT, empresa_codigo: '1001', mes: 10, anio: 2026 });
   assert.equal(r.status, 400);
   assert.deepEqual(r.body, { error: 'Datos incompletos' });
 });

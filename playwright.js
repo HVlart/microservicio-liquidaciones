@@ -235,7 +235,7 @@ async function descargarPdfLiquidacion(browser, { rut_trabajador, empresa_codigo
   });
 }
 
-// Modo "enviar" (por defecto): obtiene la liquidación y la envía con Resend.
+// Modo "enviar" (solo si se pide explícitamente): obtiene la liquidación y la envía con Resend.
 async function extraerLiquidacion({ rut_trabajador, empresa_codigo, mes, anio, correo_trabajador, nombre_trabajador }) {
   const resend = new Resend(process.env.RESEND_API_KEY);
 

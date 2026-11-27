@@ -110,9 +110,11 @@ function crearNuboxSimulado() {
   const escenario = { loginStatus: 200, pdfInvalido: false };
   const correos = []; // correos recibidos por el Resend simulado
   const resend = { fallar: false };
+  const peticiones = { nubox: 0 }; // peticiones a Nubox (todo lo que no es la API de Resend)
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
+    if (url.pathname !== '/emails') peticiones.nubox++;
     let cuerpo = '';
     req.on('data', (c) => { cuerpo += c; });
     req.on('end', () => {
@@ -161,6 +163,7 @@ function crearNuboxSimulado() {
     escenario,
     correos,
     resend,
+    peticiones,
     PDF,
     iniciar: () => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`))),
     detener: () => new Promise((resolve) => server.close(resolve))

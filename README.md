@@ -5,7 +5,7 @@ remuneraciones.
 
 | Endpoint | Qué hace | ¿Envía correo? |
 |---|---|---|
-| `POST /extraer-liquidacion` | Obtiene el PDF de la liquidación de sueldo de un trabajador y período | Solo en modo `enviar` (por defecto) |
+| `POST /extraer-liquidacion` | Obtiene el PDF de la liquidación de sueldo de un trabajador y período | Solo en modo `enviar` (hay que pedirlo explícitamente) |
 | `POST /consultar-saldo-vacaciones` | Devuelve el saldo de vacaciones (JSON) | No |
 | `GET /health` | Estado del servicio | No |
 
@@ -19,13 +19,17 @@ responde `401 {"error":"No autorizado","codigo":"NO_AUTORIZADO"}`.
 
 ## `POST /extraer-liquidacion`
 
-El campo `modo_entrega` elige qué se hace con el PDF:
+El campo `modo_entrega` es **obligatorio** y elige qué se hace con el PDF:
 
 | `modo_entrega` | Comportamiento |
 |---|---|
-| ausente o `"enviar"` | **Comportamiento original, sin cambios.** El microservicio envía el PDF al trabajador con Resend. |
+| `"enviar"` | Comportamiento original: el microservicio envía el PDF al trabajador con Resend. |
 | `"devolver"` | El microservicio **solo obtiene** el PDF y lo devuelve a quien llama. **No envía correo.** Lo usa gestion-contable, que envía el correo con su propia función. |
-| cualquier otro valor | `400 DATOS_INVALIDOS` |
+| ausente, `null` o `""` | `400 DATOS_INCOMPLETOS` |
+| cualquier otro valor (distingue mayúsculas: `"ENVIAR"` no vale) | `400 DATOS_INVALIDOS` |
+
+En los dos casos de error no se consulta Nubox ni se envía correo. Antes, si faltaba el campo
+se asumía `"enviar"`: un olvido de quien llama terminaba en un correo real al trabajador.
 
 ### Modo `devolver`
 
@@ -111,7 +115,7 @@ mensajes de Nubox.
 
 | `codigo` | HTTP | `reintentable` | Cuándo ocurre | Qué hacer |
 |---|---|---|---|---|
-| `DATOS_INCOMPLETOS` | 400 | no | Falta `rut_trabajador`, `empresa_codigo`, `mes` o `anio` | Corregir la solicitud |
+| `DATOS_INCOMPLETOS` | 400 | no | Falta `modo_entrega`, `rut_trabajador`, `empresa_codigo`, `mes` o `anio` | Corregir la solicitud |
 | `DATOS_INVALIDOS` | 400 | no | Formato inválido (RUT sin guion, mes fuera de 1-12, año fuera de rango, `modo_entrega` desconocido, JSON malformado) | Corregir la solicitud |
 | `NO_AUTORIZADO` | 401 | no | `x-api-key` ausente o incorrecta | Revisar la clave |
 | `EMPRESA_NO_ENCONTRADA` | 404 | no | La empresa no aparece en el selector de Nubox | Revisar `empresa_codigo` |
@@ -132,10 +136,11 @@ para empresa y trabajador, 15 s para la liquidación). Si Nubox está muy lento 
 que no corresponde. Si gestion-contable sabe que el documento debería existir, conviene
 reintentar una vez más tarde.
 
-### Modo `enviar` (por defecto, sin cambios)
+### Modo `enviar` (pedido explícitamente)
 
 ```json
 {
+  "modo_entrega": "enviar",
   "rut_trabajador": "12345678-5",
   "empresa_codigo": "1001",
   "mes": 10,
