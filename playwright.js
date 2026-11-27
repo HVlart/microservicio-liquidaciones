@@ -3,6 +3,7 @@ const { Resend } = require('resend');
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
+const { coincideCodigoEmpresa, coincideRut, elegirOpcionExacta } = require('./coincidencias');
 
 function renderEmailLiquidacion({ nombreTrabajador, mes, anio }) {
   const nombre = nombreTrabajador || '';
@@ -180,9 +181,12 @@ async function descargarPdfLiquidacion(browser, { rut_trabajador, empresa_codigo
     await page.locator('#page-header').getByRole('textbox').click();
   });
 
-  // SELECCIONAR EMPRESA
+  // SELECCIONAR EMPRESA: la opción debe empezar con el código exacto (no "21001" para "1001")
   await paso('EMPRESA_NO_ENCONTRADA', () =>
-    page.getByRole('option', { name: new RegExp(empresa_codigo, 'i') }).click()
+    elegirOpcionExacta(page, (texto) => coincideCodigoEmpresa(texto, empresa_codigo), {
+      timeoutMs: timeoutAccionMs,
+      mensaje: 'Empresa no encontrada en Nubox'
+    })
   );
 
   // FILTRAR PERÍODO
@@ -195,9 +199,12 @@ async function descargarPdfLiquidacion(browser, { rut_trabajador, empresa_codigo
     await page.getByRole('textbox', { name: 'Todos los colaboradores' }).click();
   });
 
-  // SELECCIONAR COLABORADOR
+  // SELECCIONAR COLABORADOR: por RUT exacto (no "12.345.678-5" para "2.345.678-5")
   await paso('TRABAJADOR_NO_ENCONTRADO', () =>
-    page.getByRole('option', { name: new RegExp(rut_trabajador.split('-')[0], 'i') }).click()
+    elegirOpcionExacta(page, (texto) => coincideRut(texto, rut_trabajador), {
+      timeoutMs: timeoutAccionMs,
+      mensaje: 'Trabajador no encontrado en Nubox'
+    })
   );
 
   // ESPERAR BOTÓN ACCIONES (si no aparece, no hay liquidación para ese período)
@@ -385,7 +392,8 @@ async function consultarSaldoVacaciones({ rut_trabajador, numero_cliente }) {
 
     const opciones = sujetoSelect.locator('option');
     const textosOpciones = await opciones.allTextContents();
-    const indiceMatch = textosOpciones.findIndex(t => t.trim().startsWith(numero_cliente));
+    // Código exacto al inicio: "12" no debe tomar "123 - Otra empresa"
+    const indiceMatch = textosOpciones.findIndex(t => coincideCodigoEmpresa(t, numero_cliente));
 
     if (indiceMatch === -1) {
       throw new Error(`Empresa no encontrada en Nubox: ${numero_cliente}`);

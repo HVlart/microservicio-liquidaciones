@@ -4,10 +4,27 @@
 const http = require('http');
 
 const CREDENCIALES = { rut: '11111111-1', clave: 'clave-prueba' };
-const EMPRESAS = [{ codigo: '1001', nombre: '1001 - Empresa Demo SpA' }];
-const COLABORADORES = { '1001': [{ rut: '12345678-5', nombre: '12345678-5 Juana Prueba' }] };
-// Liquidaciones existentes: empresa|período(MM/YYYY)|rut
-const LIQUIDACIONES = new Set(['1001|10/2026|12345678-5']);
+// Además de la empresa y la trabajadora "reales" hay entradas que contienen el código o el RUT
+// buscados, para comprobar que solo se elige la coincidencia exacta:
+// - "10012" contiene "0012" en medio y "21001" empieza con "2100" (código más largo).
+// - "12345678-5" contiene el RUT de 7 dígitos "2345678" (y su cuerpo con otro DV).
+const EMPRESAS = [
+  { codigo: '1001', nombre: '1001 - Empresa Demo SpA' },
+  { codigo: '10012', nombre: '10012 - Empresa Contenedora SpA' },
+  { codigo: '21001', nombre: '21001 - Empresa Prefijo Ltda' }
+];
+const COLABORADORES = {
+  '1001': [{ rut: '12345678-5', nombre: '12345678-5 Juana Prueba' }],
+  '10012': [{ rut: '12345678-5', nombre: '12345678-5 Juana Prueba' }],
+  '21001': [{ rut: '12345678-5', nombre: '12345678-5 Juana Prueba' }]
+};
+// Liquidaciones existentes: empresa|período(MM/YYYY)|rut → id del documento.
+// Cada empresa entrega un PDF distinto, para detectar si se descargó el de otra.
+const LIQUIDACIONES = new Map([
+  ['1001|10/2026|12345678-5', 'abc123'],
+  ['10012|10/2026|12345678-5', 'empresa-10012'],
+  ['21001|10/2026|12345678-5', 'empresa-21001']
+]);
 
 // PDF mínimo válido
 const PDF = Buffer.from(
@@ -17,6 +34,8 @@ const PDF = Buffer.from(
   'trailer<</Root 1 0 R>>\n%%EOF\n',
   'latin1'
 );
+// PDF válido pero distinto para los documentos de las otras empresas
+const pdfDe = (id) => (id === 'abc123' ? PDF : Buffer.concat([PDF, Buffer.from(`%${id}\n`, 'latin1')]));
 
 const PAGINA_LOGIN = `<!doctype html><html><body>
 <h1>Nubox simulado</h1>
@@ -122,11 +141,12 @@ function crearNuboxSimulado() {
       }
       if (url.pathname === '/api/liquidacion') {
         const clave = [url.searchParams.get('empresa'), url.searchParams.get('periodo'), url.searchParams.get('rut')].join('|');
-        return json(200, LIQUIDACIONES.has(clave) ? { id: 'abc123' } : {});
+        return json(200, LIQUIDACIONES.has(clave) ? { id: LIQUIDACIONES.get(clave) } : {});
       }
       if (url.pathname.startsWith('/reportes/')) {
+        const id = url.pathname.match(/liquidacion-(.+)\.pdf$/)?.[1];
         res.writeHead(200, { 'content-type': 'application/pdf' });
-        return res.end(escenario.pdfInvalido ? '<html>Sesión expirada</html>' : PDF);
+        return res.end(escenario.pdfInvalido ? '<html>Sesión expirada</html>' : pdfDe(id));
       }
       if (url.pathname === '/emails' && req.method === 'POST') {
         correos.push(JSON.parse(cuerpo));

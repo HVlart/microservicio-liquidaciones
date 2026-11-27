@@ -184,6 +184,38 @@ test('devolver: Nubox entrega algo que no es PDF → 502 NUBOX_NO_DISPONIBLE', a
   assertError(await llamar(devolver()), 502, 'NUBOX_NO_DISPONIBLE', true);
 });
 
+// ---------- Coincidencia exacta de empresa y trabajador ----------
+// El Nubox simulado tiene además las empresas "10012" y "21001" (cada una con su propia
+// liquidación para la misma trabajadora). Antes, el selector usaba un regex sin anclar:
+// "0012" elegía 10012, "2100" elegía 21001, y "2345678-5" o "12345678-K" elegían a 12345678-5.
+
+test('devolver: código contenido en otro más largo → 404, no toma la otra empresa', async () => {
+  reiniciarEscenario();
+  assertError(await llamar(devolver({ empresa_codigo: '0012' })), 404, 'EMPRESA_NO_ENCONTRADA', false);
+  assertError(await llamar(devolver({ empresa_codigo: '2100' })), 404, 'EMPRESA_NO_ENCONTRADA', false);
+});
+
+test('devolver: RUT contenido en otro o con otro DV → 404, no toma a otra persona', async () => {
+  reiniciarEscenario();
+  assertError(await llamar(devolver({ rut_trabajador: '2345678-5' })), 404, 'TRABAJADOR_NO_ENCONTRADO', false);
+  assertError(await llamar(devolver({ rut_trabajador: '12345678-K' })), 404, 'TRABAJADOR_NO_ENCONTRADO', false);
+});
+
+test('devolver: con empresas de código parecido elige la exacta y su PDF', async () => {
+  reiniciarEscenario();
+  const r = await llamar(devolver({ empresa_codigo: '21001' }));
+  assert.equal(r.status, 200, r.texto);
+  const pdf = Buffer.from(r.body.documento.contenido_base64, 'base64');
+  assert.ok(pdf.toString('latin1').includes('%empresa-21001'), 'se descargó el PDF de otra empresa');
+});
+
+test('devolver: RUT con puntos encuentra a la trabajadora', async () => {
+  reiniciarEscenario();
+  const r = await llamar(devolver({ rut_trabajador: '12.345.678-5' }));
+  assert.equal(r.status, 200, r.texto);
+  assert.ok(Buffer.from(r.body.documento.contenido_base64, 'base64').equals(nubox.PDF));
+});
+
 // ---------- Modo devolver: tiempos ----------
 
 test('devolver: extracción excede el tiempo máximo → 504 TIEMPO_AGOTADO a tiempo', async () => {
@@ -271,7 +303,7 @@ test('los logs no contienen datos personales ni secretos', () => {
   assert.ok(logs.length > 0);
   const todo = logs.join('\n');
   if (process.env.MOSTRAR_LOGS) process.stdout.write(`\n--- logs capturados ---\n${todo}\n`);
-  for (const prohibido of ['12345678', '12.345.678', '11222333', CORREO, NOMBRE, 'Juana',
+  for (const prohibido of ['12345678', '12.345.678', '2345678', '11222333', CORREO, NOMBRE, 'Juana',
     CREDENCIALES.rut, CREDENCIALES.clave, 'clave-incorrecta', API_KEY, 're_prueba']) {
     assert.ok(!todo.includes(prohibido), `los logs contienen "${prohibido}"`);
   }

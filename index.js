@@ -58,7 +58,8 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok' });
 });
 
-// RUT con guion obligatorio (el selector de Nubox busca por la parte antes del guion).
+// RUT con guion obligatorio: el selector de Nubox elige al colaborador por RUT exacto
+// (cuerpo y dígito verificador; ver coincidencias.js).
 const RUT_VALIDO = /^\d{1,2}\.?\d{3}\.?\d{3}-[\dkK]$/;
 
 function enteroEnRango(valor, min, max) {

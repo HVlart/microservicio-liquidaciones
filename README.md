@@ -48,8 +48,8 @@ Content-Type: application/json
 | Campo | Tipo | Obligatorio | Regla |
 |---|---|---|---|
 | `modo_entrega` | string | sí | `"devolver"` |
-| `rut_trabajador` | string | sí | Con guion; puntos opcionales: `12345678-5` o `12.345.678-5` |
-| `empresa_codigo` | string o número | sí | Código de la empresa tal como aparece en el selector de Nubox (máx. 100 caracteres) |
+| `rut_trabajador` | string | sí | Con guion; puntos opcionales: `12345678-5` o `12.345.678-5`. Se elige al colaborador por RUT exacto: mismo cuerpo y mismo dígito verificador (un RUT contenido en otro, o con otro DV, da `TRABAJADOR_NO_ENCONTRADO`) |
+| `empresa_codigo` | string o número | sí | Código de la empresa tal como aparece al inicio de la opción del selector de Nubox (máx. 100 caracteres). Debe calzar exacto: `1001` no elige `10012 - …` ni `21001 - …` |
 | `mes` | número o string | sí | Entero de 1 a 12 |
 | `anio` | número o string | sí | Entero de 2000 a 2100 |
 
@@ -121,6 +121,10 @@ mensajes de Nubox.
 | `SERVICIO_OCUPADO` | 503 | sí | Esperó en la cola más del máximo (ver tiempos). Incluye `Retry-After: 30` | Reintentar después de `Retry-After` |
 | `TIEMPO_AGOTADO` | 504 | sí | La obtención en Nubox superó el tiempo máximo | Reintentar más tarde |
 | `ERROR_INTERNO` | 500 | sí | Error no previsto del microservicio | Reintentar una vez; si persiste, revisar los logs |
+
+Si más de una opción calza exactamente (p. ej. una empresa o un colaborador duplicado en
+Nubox), el microservicio no elige al azar: responde `EMPRESA_NO_ENCONTRADA` o
+`TRABAJADOR_NO_ENCONTRADO`.
 
 Sobre los 404: el microservicio no ve un mensaje explícito de "no existe" en Nubox. Concluye
 que algo no existe cuando el elemento no aparece dentro del tiempo de espera del paso (30 s
@@ -228,5 +232,7 @@ el Resend reales.
 
 Qué se cubre: éxito del modo `devolver`, cada código de error (incluidos Nubox caído, conexión
 rechazada, credenciales rechazadas, archivo que no es PDF, tiempo agotado, cola llena y cliente
-que corta la conexión), que el modo `enviar` siga igual, y que los logs no contengan RUT,
+que corta la conexión), que la empresa y el trabajador se elijan por coincidencia exacta (el
+Nubox simulado incluye códigos y RUTs contenidos en otros; además hay pruebas unitarias en
+`test/coincidencias.test.js`), que el modo `enviar` siga igual, y que los logs no contengan RUT,
 nombres, correos ni secretos. Con `MOSTRAR_LOGS=1 npm test` se imprimen los logs capturados.
